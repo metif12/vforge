@@ -64,10 +64,10 @@ pub fn (t Target) run(input []u8, tmp_path string) !ExecResult {
 	code := p.code
 	p.close()
 	return ExecResult{
-		code: code
-		timed_out: timed_out
+		code:       code
+		timed_out:  timed_out
 		elapsed_ms: time.since(start).milliseconds()
-		stdout: stdout
-		stderr: stderr
+		stdout:     stdout
+		stderr:     stderr
 	}
 }

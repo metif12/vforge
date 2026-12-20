@@ -13,6 +13,9 @@ mut:
 	max_len     int = 4096
 	seed        u64
 	dict_path   string
+	schedule    string = 'rare'
+	map_size    int    = 65536
+	coverage    bool   = true
 }
 
 fn main() {
@@ -22,8 +25,12 @@ fn main() {
 		return
 	}
 	match args[0] {
-		'version' { println('vforge 0.1.0') }
-		'help', '--help', '-h' { print_usage() }
+		'version' {
+			println('vforge 0.1.0')
+		}
+		'help', '--help', '-h' {
+			print_usage()
+		}
 		'fuzz' {
 			cli := parse_fuzz(args[1..]) or {
 				eprintln('error: ${err.msg()}')
@@ -31,6 +38,13 @@ fn main() {
 				exit(2)
 			}
 			run_fuzz(cli)
+		}
+		'run' {
+			if args.len < 2 {
+				eprintln('error: run needs a config file')
+				exit(2)
+			}
+			run_config(args[1])
 		}
 		else {
 			eprintln('unknown command: ${args[0]}')
@@ -55,6 +69,11 @@ fn parse_fuzz(args []string) !Cli {
 		}
 		if a.starts_with('--') {
 			key := a[2..]
+			if key == 'no-coverage' {
+				cli.coverage = false
+				i++
+				continue
+			}
 			if i + 1 >= args.len {
 				return error('missing value for --${key}')
 			}
@@ -70,6 +89,8 @@ fn parse_fuzz(args []string) !Cli {
 				'max-len' { cli.max_len = val.int() }
 				'seed' { cli.seed = val.u64() }
 				'dict' { cli.dict_path = val }
+				'schedule' { cli.schedule = val }
+				'map-size' { cli.map_size = val.int() }
 				else { return error('unknown flag --${key}') }
 			}
 			continue
@@ -89,50 +110,63 @@ fn parse_fuzz(args []string) !Cli {
 	if cli.max_len < 1 {
 		return error('--max-len must be at least 1')
 	}
+	if cli.map_size < 1 {
+		return error('--map-size must be at least 1')
+	}
 	return cli
 }
 
-fn load_dict(path string) ![][]u8 {
-	mut tokens := [][]u8{}
-	if path == '' {
-		return tokens
-	}
-	lines := os.read_lines(path)!
-	for line in lines {
-		t := line.trim_space()
-		if t == '' || t.starts_with('#') {
-			continue
-		}
-		tokens << t.bytes()
-	}
-	return tokens
-}
-
 fn run_fuzz(cli Cli) {
-	dict := load_dict(cli.dict_path) or {
+	dict := vforge.load_dict(cli.dict_path) or {
 		eprintln('error: ${err.msg()}')
 		exit(1)
 	}
-	println('vforge: target=${cli.target} workers=${cli.workers} seed=${cli.seed}')
-	summary := vforge.run(vforge.Options{
-		target: vforge.Target{
-			cmd: cli.target
-			args: cli.target_args
+	sch := vforge.parse_schedule(cli.schedule) or {
+		eprintln('error: unknown schedule: ${cli.schedule}')
+		exit(2)
+	}
+	opts := vforge.Options{
+		target:     vforge.Target{
+			cmd:        cli.target
+			args:       cli.target_args
 			timeout_ms: cli.timeout_ms
 		}
-		seeds: cli.seeds
-		output: cli.output
-		workers: cli.workers
+		seeds:      cli.seeds
+		output:     cli.output
+		workers:    cli.workers
 		iterations: cli.iterations
-		max_len: cli.max_len
-		seed: cli.seed
-		dict: dict
-	}) or {
+		max_len:    cli.max_len
+		seed:       cli.seed
+		dict:       dict
+		schedule:   sch
+		map_size:   cli.map_size
+		coverage:   cli.coverage
+	}
+	run_options(opts)
+}
+
+fn run_config(path string) {
+	cfg := vforge.load_config(path) or {
+		eprintln('error: ${err.msg()}')
+		exit(1)
+	}
+	opts := cfg.to_options() or {
+		eprintln('error: ${err.msg()}')
+		exit(1)
+	}
+	run_options(opts)
+}
+
+fn run_options(opts vforge.Options) {
+	println('vforge: target=${opts.target.cmd} workers=${opts.workers} seed=${opts.seed} schedule=${opts.schedule}')
+	summary := vforge.run(opts) or {
 		eprintln('error: ${err.msg()}')
 		exit(1)
 	}
 	println('execs:           ${summary.execs}')
 	println('execs/s:         ${summary.execs_per_second}')
+	println('paths:           ${summary.paths}')
+	println('queue:           ${summary.pending}')
 	println('crashes:         ${summary.crashes}')
 	println('timeouts:        ${summary.timeouts}')
 	println('exec errors:     ${summary.errors}')
@@ -145,6 +179,7 @@ fn print_usage() {
 	println('')
 	println('Usage:')
 	println('  vforge fuzz --target <cmd> [options] [-- target args...]')
+	println('  vforge run <config.json>')
 	println('  vforge version')
 	println('')
 	println('Options:')
@@ -156,6 +191,9 @@ fn print_usage() {
 	println('  --max-len <n>       maximum input length (default: 4096)')
 	println('  --seed <n>          RNG seed (default: 0)')
 	println('  --dict <file>       dictionary, one token per line')
+	println('  --schedule <name>   fast|explore|exploit|rare|coe|lin|quad (default: rare)')
+	println('  --map-size <n>      coverage bitmap size (default: 65536)')
+	println('  --no-coverage       disable coverage feedback')
 	println('')
 	println('An argument equal to @@ is replaced by the input file path.')
 	println('Without @@ the input is delivered on stdin.')

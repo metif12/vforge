@@ -14,6 +14,9 @@ pub:
 	max_len    int = 4096
 	seed       u64
 	dict       [][]u8
+	map_size   int      = 65536
+	schedule   Schedule = .rare
+	coverage   bool     = true
 }
 
 // Summary is the final state of a run.
@@ -23,6 +26,8 @@ pub:
 	crashes          u64
 	timeouts         u64
 	errors           u64
+	paths            u64
+	pending          int
 	unique           int
 	execs_per_second f64
 	elapsed_ms       i64
@@ -35,6 +40,7 @@ mut:
 	crashes  u64
 	timeouts u64
 	errors   u64
+	paths    u64
 	stop     bool
 	unique   map[string]bool
 }
@@ -50,20 +56,37 @@ pub fn run(opts Options) !Summary {
 	if opts.max_len < 1 {
 		return error('max-len must be at least 1')
 	}
+	if opts.map_size < 1 {
+		return error('map-size must be at least 1')
+	}
 	os.mkdir_all(opts.output)!
 	crash_dir := os.join_path(opts.output, 'crashes')
 	os.mkdir_all(crash_dir)!
+	cov_dir := os.join_path(opts.output, 'coverage')
+	os.mkdir_all(cov_dir)!
 	entries := load_corpus(opts.seeds)!
+	shared q := Queue{
+		seen: map[string]bool{}
+	}
+	lock q {
+		for e in entries {
+			q.add(e, 0, 0, 0, 0)
+		}
+	}
 	shared sh := Shared{
 		unique: map[string]bool{}
 	}
 	start := time.now()
 	mut threads := []thread{}
 	for id in 0 .. opts.workers {
-		threads << spawn worker(id, opts, entries, shared sh, crash_dir)
+		threads << spawn worker(id, opts, shared q, shared sh, crash_dir, cov_dir)
 	}
 	threads.wait()
 	elapsed := time.since(start)
+	mut pending := 0
+	lock q {
+		pending = q.len()
+	}
 	mut eps := f64(0)
 	mut summary := Summary{}
 	lock sh {
@@ -71,28 +94,46 @@ pub fn run(opts Options) !Summary {
 			eps = f64(sh.execs) / (f64(elapsed.milliseconds()) / 1000.0)
 		}
 		summary = Summary{
-			execs: sh.execs
-			crashes: sh.crashes
-			timeouts: sh.timeouts
-			errors: sh.errors
-			unique: sh.unique.len
+			execs:            sh.execs
+			crashes:          sh.crashes
+			timeouts:         sh.timeouts
+			errors:           sh.errors
+			paths:            sh.paths
+			pending:          pending
+			unique:           sh.unique.len
 			execs_per_second: eps
-			elapsed_ms: elapsed.milliseconds()
+			elapsed_ms:       elapsed.milliseconds()
 		}
 	}
 	return summary
 }
 
-fn worker(id int, opts Options, entries [][]u8, shared sh Shared, crash_dir string) {
+fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir string, cov_dir string) {
 	mut rng := new_rng(opts.seed + u64(id) * 0x9e3779b97f4a7c15)
 	tmp := os.join_path(os.temp_dir(), 'vforge-${opts.seed}-${id}.input')
+	map_path := os.join_path(cov_dir, '${opts.seed}-${id}.map')
 	defer {
 		os.rm(tmp) or {}
+		os.rm(map_path) or {}
 	}
+	mut env := map[string]string{}
+	for k, v in opts.target.env {
+		env[k] = v
+	}
+	env['VF_MAP_PATH'] = map_path
+	env['VF_MAP_SIZE'] = opts.map_size.str()
+	target := Target{
+		cmd:        opts.target.cmd
+		args:       opts.target.args
+		timeout_ms: opts.target.timeout_ms
+		env:        env
+	}
+	mut cov := new_coverage(opts.map_size)
 	m := Mutator{
 		max_len: opts.max_len
-		dict: opts.dict
+		dict:    opts.dict
 	}
+	mut avg_ms := 1.0
 	for {
 		mut stop := false
 		lock sh {
@@ -110,28 +151,47 @@ fn worker(id int, opts Options, entries [][]u8, shared sh Shared, crash_dir stri
 		if stop {
 			break
 		}
-		parent := pick(entries, mut rng)
-		splice := pick(entries, mut rng)
-		mutated := m.mutate(mut rng, parent, splice)
-		res := opts.target.run(mutated, tmp) or {
+		mut entry := QueueEntry{}
+		lock q {
+			entry = q.pick(mut rng, opts.schedule, avg_ms)
+		}
+		if opts.coverage {
+			os.rm(map_path) or {}
+		}
+		mutated := m.mutate(mut rng, entry.data, entry.data)
+		res := target.run(mutated, tmp) or {
 			lock sh {
 				sh.errors++
 			}
 			continue
 		}
-		mut crashed := false
-		mut hung := false
+		avg_ms = avg_ms * 0.9 + f64(res.elapsed_ms) * 0.1
+		mut harvest := Harvest{}
+		if opts.coverage && os.exists(map_path) {
+			data := os.read_bytes(map_path) or { []u8{} }
+			harvest = cov.harvest(data)
+		}
 		lock sh {
 			sh.execs++
 			if res.timed_out {
 				sh.timeouts++
-				hung = true
 			} else if res.code != 0 {
 				sh.crashes++
-				crashed = true
 			}
 		}
-		if crashed || hung {
+		if harvest.new_edges > 0 {
+			mut added := false
+			lock q {
+				added = q.add(mutated, harvest.fingerprint, harvest.edges, entry.depth + 1,
+					entry.id)
+			}
+			if added {
+				lock sh {
+					sh.paths++
+				}
+			}
+		}
+		if res.timed_out || res.code != 0 {
 			sig := signature(res)
 			mut first := false
 			lock sh {
@@ -144,14 +204,10 @@ fn worker(id int, opts Options, entries [][]u8, shared sh Shared, crash_dir stri
 				save_finding(crash_dir, sig, mutated, res) or {}
 			}
 		}
+		lock q {
+			q.bump(entry.id)
+		}
 	}
-}
-
-fn pick(entries [][]u8, mut rng Rng) []u8 {
-	if entries.len == 0 {
-		return []u8{}
-	}
-	return entries[rng.below(entries.len)]
 }
 
 fn load_corpus(dir string) ![][]u8 {

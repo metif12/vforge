@@ -1,0 +1,12 @@
+{
+  "target": ["./magic.exe"],
+  "seeds": "./tests/seeds",
+  "output": "./fuzz-out",
+  "workers": 2,
+  "iterations": 1000,
+  "timeout_ms": 500,
+  "max_len": 64,
+  "dict": "./tests/dicts/magic.dict",
+  "schedule": "rare",
+  "map_size": 65536
+}

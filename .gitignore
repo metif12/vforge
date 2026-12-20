@@ -1,6 +1,9 @@
 vforge.exe
 vforge
+*.exe
+*.manifest
 *.o
 *.obj
 *.pdb
-fuzz-out/
+fuzz-out*/
+magic.exe

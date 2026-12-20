@@ -48,11 +48,11 @@ fn test_mutation_is_deterministic() {
 
 fn test_signature_normalizes_addresses_and_numbers() {
 	a := ExecResult{
-		code: 1
+		code:   1
 		stderr: 'panic: bad value at 0x0000dead (12)'
 	}
 	b := ExecResult{
-		code: 1
+		code:   1
 		stderr: 'panic: bad value at 0x0000beef (99)'
 	}
 	assert signature(a) == signature(b)
@@ -60,11 +60,11 @@ fn test_signature_normalizes_addresses_and_numbers() {
 
 fn test_signature_includes_exit_code() {
 	a := ExecResult{
-		code: 1
+		code:   1
 		stderr: 'boom'
 	}
 	b := ExecResult{
-		code: 2
+		code:   2
 		stderr: 'boom'
 	}
 	assert signature(a) != signature(b)
