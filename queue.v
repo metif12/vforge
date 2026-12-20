@@ -10,6 +10,7 @@ pub mut:
 	depth    u32
 	parent   u32
 	hits     u32
+	boost    f64 = 1.0
 	unstable bool
 }
 
@@ -17,14 +18,24 @@ pub mut:
 // and guarded by a lock at every call site.
 pub struct Queue {
 pub mut:
-	entries []QueueEntry
-	seen    map[string]bool
+	entries     []QueueEntry
+	seen        map[string]bool
+	max_entries int = 8192
 }
 
 // add stores a new input unless its content was already queued.
 pub fn (mut q Queue) add(data []u8, fp u64, edges int, depth u32, parent u32) bool {
+	return q.add_with(data, fp, edges, depth, parent, 1.0)
+}
+
+// add_with is add with an energy boost for entries that deserve a fast try,
+// such as Redqueen candidates.
+pub fn (mut q Queue) add_with(data []u8, fp u64, edges int, depth u32, parent u32, boost f64) bool {
 	key := hash_bytes(data).str()
 	if key in q.seen {
+		return false
+	}
+	if q.entries.len >= q.max_entries {
 		return false
 	}
 	q.seen[key] = true
@@ -35,6 +46,7 @@ pub fn (mut q Queue) add(data []u8, fp u64, edges int, depth u32, parent u32) bo
 		edges:  edges
 		depth:  depth
 		parent: parent
+		boost:  boost
 	}
 	return true
 }
@@ -63,10 +75,13 @@ pub fn (mut q Queue) pick(mut rng Rng, sch Schedule, avg_ms f64) QueueEntry {
 	return q.entries[q.entries.len - 1]
 }
 
-// bump records one more use of an entry, decaying its energy.
+// bump records one more use of an entry, decaying its boost.
 pub fn (mut q Queue) bump(id u32) {
 	if id < u32(q.entries.len) {
 		q.entries[id].hits++
+		if q.entries[id].boost > 1.0 {
+			q.entries[id].boost *= 0.8
+		}
 	}
 }
 

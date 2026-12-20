@@ -60,6 +60,7 @@ pub fn energy(sch Schedule, e QueueEntry, avg_ms f64) f64 {
 	}
 	score *= depth
 	score *= speed
+	score *= e.boost
 	if e.unstable {
 		score *= 0.2
 	}

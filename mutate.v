@@ -36,9 +36,10 @@ pub fn (mut r Rng) byte() u8 {
 	return u8(r.next_u64() & 0xff)
 }
 
-// Mutator applies stacked havoc mutations to a seed input.
+// Mutator applies stacked havoc mutations to a seed input. dict grows at
+// runtime from CmpLog feedback.
 pub struct Mutator {
-pub:
+pub mut:
 	max_len int
 	dict    [][]u8
 }
@@ -52,7 +53,7 @@ pub fn (m &Mutator) mutate(mut rng Rng, input []u8, splice []u8) []u8 {
 	}
 	ops := 1 + rng.below(8)
 	for _ in 0 .. ops {
-		match rng.below(11) {
+		match rng.below(12) {
 			0 { flip_bit(mut rng, mut data) }
 			1 { set_byte(mut rng, mut data) }
 			2 { arith_byte(mut rng, mut data) }
@@ -64,6 +65,7 @@ pub fn (m &Mutator) mutate(mut rng Rng, input []u8, splice []u8) []u8 {
 			8 { data = delete_block(mut rng, data) }
 			9 { data = duplicate_block(mut rng, data) }
 			10 { data = splice_in(mut rng, data, splice) }
+			11 { data = dict_insert(mut rng, data, m.dict) }
 			else {}
 		}
 		if m.max_len > 0 && data.len > m.max_len {
@@ -140,6 +142,14 @@ fn dict_overwrite(mut rng Rng, mut data []u8, dict [][]u8) {
 	for i in 0 .. n {
 		data[at + i] = token[i]
 	}
+}
+
+fn dict_insert(mut rng Rng, data []u8, dict [][]u8) []u8 {
+	if dict.len == 0 {
+		return data
+	}
+	token := dict[rng.below(dict.len)]
+	return insert_block(mut rng, data, token)
 }
 
 fn insert_block(mut rng Rng, data []u8, source []u8) []u8 {

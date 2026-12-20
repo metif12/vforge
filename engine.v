@@ -45,6 +45,16 @@ mut:
 	unique   map[string]bool
 }
 
+// RunOutcome is the result of executing one input through the target.
+struct RunOutcome {
+	crashed    bool
+	timed_out  bool
+	new_edges  int
+	fp         u64
+	edges      int
+	elapsed_ms i64
+}
+
 // run executes the fuzzing campaign until the iteration budget is spent.
 pub fn run(opts Options) !Summary {
 	if opts.workers < 1 {
@@ -108,13 +118,59 @@ pub fn run(opts Options) !Summary {
 	return summary
 }
 
+fn execute_input(target Target, data []u8, tmp string, map_path string, crash_dir string,
+	mut cov Coverage, shared sh Shared) RunOutcome {
+	res := target.run(data, tmp) or {
+		lock sh {
+			sh.errors++
+		}
+		return RunOutcome{}
+	}
+	mut harvest := Harvest{}
+	if os.exists(map_path) {
+		map_data := os.read_bytes(map_path) or { []u8{} }
+		harvest = cov.harvest(map_data)
+	}
+	lock sh {
+		sh.execs++
+		if res.timed_out {
+			sh.timeouts++
+		} else if res.code != 0 {
+			sh.crashes++
+		}
+	}
+	if res.timed_out || res.code != 0 {
+		sig := signature(res)
+		mut first := false
+		lock sh {
+			if sig !in sh.unique {
+				sh.unique[sig] = true
+				first = true
+			}
+		}
+		if first {
+			save_finding(crash_dir, sig, data, res) or {}
+		}
+	}
+	return RunOutcome{
+		crashed:    res.code != 0
+		timed_out:  res.timed_out
+		new_edges:  harvest.new_edges
+		fp:         harvest.fingerprint
+		edges:      harvest.edges
+		elapsed_ms: res.elapsed_ms
+	}
+}
+
 fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir string, cov_dir string) {
 	mut rng := new_rng(opts.seed + u64(id) * 0x9e3779b97f4a7c15)
 	tmp := os.join_path(os.temp_dir(), 'vforge-${opts.seed}-${id}.input')
 	map_path := os.join_path(cov_dir, '${opts.seed}-${id}.map')
+	cmp_path := os.join_path(cov_dir, '${opts.seed}-${id}.cmp')
 	defer {
 		os.rm(tmp) or {}
 		os.rm(map_path) or {}
+		os.rm(cmp_path) or {}
 	}
 	mut env := map[string]string{}
 	for k, v in opts.target.env {
@@ -122,6 +178,7 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 	}
 	env['VF_MAP_PATH'] = map_path
 	env['VF_MAP_SIZE'] = opts.map_size.str()
+	env['VF_CMP_PATH'] = cmp_path
 	target := Target{
 		cmd:        opts.target.cmd
 		args:       opts.target.args
@@ -129,10 +186,15 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 		env:        env
 	}
 	mut cov := new_coverage(opts.map_size)
-	m := Mutator{
-		max_len: opts.max_len
-		dict:    opts.dict
+	mut dict := [][]u8{cap: opts.dict.len + 64}
+	for d in opts.dict {
+		dict << d
 	}
+	mut m := Mutator{
+		max_len: opts.max_len
+		dict:    dict
+	}
+	mut cmplog := new_cmp_log()
 	mut avg_ms := 1.0
 	for {
 		mut stop := false
@@ -155,35 +217,15 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 		lock q {
 			entry = q.pick(mut rng, opts.schedule, avg_ms)
 		}
-		if opts.coverage {
-			os.rm(map_path) or {}
-		}
+		os.rm(map_path) or {}
+		os.rm(cmp_path) or {}
 		mutated := m.mutate(mut rng, entry.data, entry.data)
-		res := target.run(mutated, tmp) or {
-			lock sh {
-				sh.errors++
-			}
-			continue
-		}
-		avg_ms = avg_ms * 0.9 + f64(res.elapsed_ms) * 0.1
-		mut harvest := Harvest{}
-		if opts.coverage && os.exists(map_path) {
-			data := os.read_bytes(map_path) or { []u8{} }
-			harvest = cov.harvest(data)
-		}
-		lock sh {
-			sh.execs++
-			if res.timed_out {
-				sh.timeouts++
-			} else if res.code != 0 {
-				sh.crashes++
-			}
-		}
-		if harvest.new_edges > 0 {
+		out := execute_input(target, mutated, tmp, map_path, crash_dir, mut cov, shared sh)
+		avg_ms = avg_ms * 0.9 + f64(out.elapsed_ms) * 0.1
+		if out.new_edges > 0 {
 			mut added := false
 			lock q {
-				added = q.add(mutated, harvest.fingerprint, harvest.edges, entry.depth + 1,
-					entry.id)
+				added = q.add(mutated, out.fp, out.edges, entry.depth + 1, entry.id)
 			}
 			if added {
 				lock sh {
@@ -191,22 +233,134 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 				}
 			}
 		}
-		if res.timed_out || res.code != 0 {
-			sig := signature(res)
-			mut first := false
-			lock sh {
-				if sig !in sh.unique {
-					sh.unique[sig] = true
-					first = true
-				}
+		// Redqueen-lite: when this input is interesting, chase comparison
+		// pairs depth-first with a bounded exec budget.
+		if os.exists(cmp_path) && (out.new_edges > 0 || entry.boost > 1.0) {
+			cmp_data := os.read_bytes(cmp_path) or { []u8{} }
+			before_tokens := cmplog.tokens.len
+			cmplog.ingest(cmp_data)
+			for i in before_tokens .. cmplog.tokens.len {
+				m.dict << cmplog.tokens[i]
 			}
-			if first {
-				save_finding(crash_dir, sig, mutated, res) or {}
+			pairs := parse_cmp_pairs(cmp_data)
+			mut budget := CmpBudget{
+				left: 64
 			}
+			cmp_stage(target, pairs, mutated, tmp, map_path, cmp_path, crash_dir, mut cov,
+				shared q, shared sh, entry.depth + 1, entry.id, mut budget)
 		}
 		lock q {
 			q.bump(entry.id)
 		}
+	}
+}
+
+// cmp_candidates replaces one side of a comparison with the other at every
+// occurrence in data, up to limit candidates.
+fn cmp_candidates(data []u8, pair CmpPair, limit int) [][]u8 {
+	mut out := [][]u8{}
+	if limit <= 0 || pair.a.len == 0 || pair.a.len != pair.b.len {
+		return out
+	}
+	for off in find_occurrences(data, pair.b, 4) {
+		out << splice_bytes(data, off, pair.b.len, pair.a)
+		if out.len >= limit {
+			return out
+		}
+	}
+	for off in find_occurrences(data, pair.a, 4) {
+		out << splice_bytes(data, off, pair.a.len, pair.b)
+		if out.len >= limit {
+			return out
+		}
+	}
+	return out
+}
+
+// CmpBudget bounds how many extra target executions a cmp stage may run.
+struct CmpBudget {
+mut:
+	left int
+}
+
+// CmpNode is one frontier item of the cmp stage.
+struct CmpNode {
+	data  []u8
+	pairs []CmpPair
+}
+
+// cmp_stage chases comparison-derived inputs breadth-first, so the shortest
+// chain to a solved comparison wins. It runs at most budget.left target
+// executions and never holds a lock while executing.
+fn cmp_stage(target Target, pairs []CmpPair, base []u8, tmp string, map_path string,
+	cmp_path string, crash_dir string, mut cov Coverage, shared q Queue, shared sh Shared,
+	depth u32, parent u32, mut budget CmpBudget) {
+	mut frontier := []CmpNode{}
+	frontier << CmpNode{
+		data:  base
+		pairs: pairs
+	}
+	for _ in 0 .. 4 {
+		if budget.left <= 0 || frontier.len == 0 {
+			return
+		}
+		mut next := []CmpNode{}
+		mut level_execs := 0
+		mut level_full := false
+		for node in frontier {
+			if level_full {
+				break
+			}
+			for pair in node.pairs {
+				if level_full {
+					break
+				}
+				for cand in cmp_candidates(node.data, pair, 2) {
+					if os.getenv('VFORGE_DEBUG') != '' {
+						eprintln('cmp pair a=${pair.a} b=${pair.b} cand=${cand}')
+					}
+					if budget.left <= 0 {
+						return
+					}
+					if level_execs >= 8 || next.len >= 24 {
+						level_full = true
+						break
+					}
+					os.rm(map_path) or {}
+					os.rm(cmp_path) or {}
+					out := execute_input(target, cand, tmp, map_path, crash_dir, mut cov,
+						shared sh)
+					budget.left--
+					level_execs++
+					if out.crashed || out.timed_out {
+						return
+					}
+					if out.new_edges > 0 {
+						mut added := false
+						lock q {
+							added = q.add(cand, out.fp, out.edges, depth, parent)
+						}
+						if added {
+							lock sh {
+								sh.paths++
+							}
+						}
+					}
+					if !os.exists(cmp_path) {
+						continue
+					}
+					next_data := os.read_bytes(cmp_path) or { []u8{} }
+					next_pairs := parse_cmp_pairs(next_data)
+					if next_pairs.len > 0 {
+						next << CmpNode{
+							data:  cand
+							pairs: next_pairs
+						}
+					}
+				}
+			}
+		}
+		frontier = next.clone()
 	}
 }
 

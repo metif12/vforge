@@ -48,7 +48,7 @@ is `trace-pc`; `trace-pc-guard` works where the linker synthesizes the guard
 section (ELF and Mach-O):
 
 ```sh
-clang -O1 -g -fsanitize-coverage=trace-pc target.c runtime/vfrt.c -o target.exe
+clang -O1 -g -fsanitize-coverage=trace-pc,trace-cmp target.c runtime/vfrt.c -o target.exe
 ```
 
 The engine sets `VF_MAP_PATH` and `VF_MAP_SIZE` for the target. The shim writes
