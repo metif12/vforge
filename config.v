@@ -6,17 +6,19 @@ import os
 // Config is the on-disk JSON form of a run.
 pub struct Config {
 pub mut:
-	target     []string
-	seeds      string = './seeds'
-	output     string = './fuzz-out'
-	workers    int    = 1
-	iterations int
-	timeout_ms int = 1000
-	max_len    int = 4096
-	seed       u64
-	dict       string
-	schedule   string = 'rare'
-	map_size   int    = 65536
+	target       []string
+	seeds        string = './seeds'
+	output       string = './fuzz-out'
+	workers      int    = 1
+	iterations   int
+	timeout_ms   int = 1000
+	max_len      int = 4096
+	seed         u64
+	dict         string
+	schedule     string = 'rare'
+	map_size     int    = 65536
+	grammar      string
+	grammar_rule string = 'start'
 }
 
 // parse_config decodes JSON and fills in defaults for missing values.
@@ -52,6 +54,24 @@ pub fn load_config(path string) !Config {
 	return parse_config(text)
 }
 
+// LoadedGrammar carries an optional grammar out of a file load.
+pub struct LoadedGrammar {
+pub:
+	grammar ?Grammar
+}
+
+// grammar_from_file loads an optional grammar. An empty path means no grammar.
+pub fn grammar_from_file(path string) !LoadedGrammar {
+	if path == '' {
+		return LoadedGrammar{}
+	}
+	text := os.read_file(path)!
+	g := parse_grammar(text)!
+	return LoadedGrammar{
+		grammar: g
+	}
+}
+
 // to_options turns a config into engine options.
 pub fn (c Config) to_options() !Options {
 	if c.target.len == 0 {
@@ -59,22 +79,25 @@ pub fn (c Config) to_options() !Options {
 	}
 	sch := parse_schedule(c.schedule) or { return error('unknown schedule: ${c.schedule}') }
 	dict := load_dict(c.dict)!
+	loaded := grammar_from_file(c.grammar)!
 	return Options{
-		target:     Target{
+		target:       Target{
 			cmd:        c.target[0]
 			args:       c.target[1..]
 			timeout_ms: c.timeout_ms
 		}
-		seeds:      c.seeds
-		output:     c.output
-		workers:    c.workers
-		iterations: c.iterations
-		max_len:    c.max_len
-		seed:       c.seed
-		dict:       dict
-		schedule:   sch
-		map_size:   c.map_size
-		coverage:   true
+		seeds:        c.seeds
+		output:       c.output
+		workers:      c.workers
+		iterations:   c.iterations
+		max_len:      c.max_len
+		seed:         c.seed
+		dict:         dict
+		schedule:     sch
+		map_size:     c.map_size
+		coverage:     true
+		grammar:      loaded.grammar
+		grammar_rule: c.grammar_rule
 	}
 }
 

@@ -1,0 +1,18 @@
+# A small URL grammar, useful as seeds for URL parsers.
+start = scheme "://" authority path [ "?" query ] ;
+scheme = "http" | "https" | "ftp" | "file" ;
+authority = [ userinfo "@" ] host [ ":" port ] ;
+userinfo = ident [ ":" ident ] ;
+host = ident { "." ident } | ipv4 ;
+ipv4 = number "." number "." number "." number ;
+number = digit [ digit ] [ digit ] ;
+port = digit { digit } ;
+path = { "/" segment } ;
+segment = { ident_char } ;
+query = key [ "=" value ] { "&" key [ "=" value ] } ;
+key = ident ;
+value = { ident_char } ;
+ident = ident_start { ident_char } ;
+ident_start = "a" | "b" | "c" | "x" | "y" | "z" ;
+ident_char = ident_start | digit | "-" | "_" | "." ;
+digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;

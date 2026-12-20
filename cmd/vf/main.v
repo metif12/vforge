@@ -3,23 +3,27 @@ import vforge
 
 struct Cli {
 mut:
-	target      string
-	target_args []string
-	seeds       string = './seeds'
-	output      string
-	workers     int = 1
-	iterations  int
-	timeout_ms  int = 1000
-	max_len     int = 4096
-	seed        u64
-	dict_path   string
-	schedule    string = 'rare'
-	map_size    int    = 65536
-	coverage    bool   = true
-	corpus      string
-	report_dir  string
-	report_out  string
-	positionals []string
+	target       string
+	target_args  []string
+	seeds        string = './seeds'
+	output       string
+	workers      int = 1
+	iterations   int
+	timeout_ms   int = 1000
+	max_len      int = 4096
+	seed         u64
+	dict_path    string
+	schedule     string = 'rare'
+	map_size     int    = 65536
+	coverage     bool   = true
+	corpus       string
+	report_dir   string
+	report_out   string
+	grammar      string
+	grammar_rule string = 'start'
+	count        int
+	max_depth    int = 16
+	positionals  []string
 }
 
 fn main() {
@@ -59,6 +63,13 @@ fn main() {
 		'report' {
 			cli := parse_args(args[1..]) or { fail(err, 2) }
 			run_report(cli)
+		}
+		'gen' {
+			cli := parse_args(args[1..]) or { fail(err, 2) }
+			if cli.grammar == '' {
+				fail(error('--grammar is required'), 2)
+			}
+			run_gen(cli)
 		}
 		'run' {
 			if args.len < 2 {
@@ -121,6 +132,10 @@ fn parse_args(args []string) !Cli {
 				'corpus' { cli.corpus = val }
 				'dir' { cli.report_dir = val }
 				'out' { cli.report_out = val }
+				'grammar' { cli.grammar = val }
+				'rule' { cli.grammar_rule = val }
+				'count' { cli.count = val.int() }
+				'max-depth' { cli.max_depth = val.int() }
 				else { return error('unknown flag --${key}') }
 			}
 			continue
@@ -149,22 +164,25 @@ fn run_fuzz(cli Cli) {
 		fail(error('unknown schedule: ${cli.schedule}'), 2)
 	}
 	out := if cli.output == '' { './fuzz-out' } else { cli.output }
+	loaded := vforge.grammar_from_file(cli.grammar) or { fail(err, 1) }
 	opts := vforge.Options{
-		target:     vforge.Target{
+		target:       vforge.Target{
 			cmd:        cli.target
 			args:       cli.target_args
 			timeout_ms: cli.timeout_ms
 		}
-		seeds:      cli.seeds
-		output:     out
-		workers:    cli.workers
-		iterations: cli.iterations
-		max_len:    cli.max_len
-		seed:       cli.seed
-		dict:       dict
-		schedule:   sch
-		map_size:   cli.map_size
-		coverage:   cli.coverage
+		seeds:        cli.seeds
+		output:       out
+		workers:      cli.workers
+		iterations:   cli.iterations
+		max_len:      cli.max_len
+		seed:         cli.seed
+		dict:         dict
+		schedule:     sch
+		map_size:     cli.map_size
+		coverage:     cli.coverage
+		grammar:      loaded.grammar
+		grammar_rule: cli.grammar_rule
 	}
 	run_options(opts)
 }
@@ -227,6 +245,22 @@ fn run_report(cli Cli) {
 	println('wrote ${out}')
 }
 
+fn run_gen(cli Cli) {
+	text := os.read_file(cli.grammar) or { fail(err, 1) }
+	g := vforge.parse_grammar(text) or { fail(err, 2) }
+	out := if cli.output == '' { './seeds' } else { cli.output }
+	os.mkdir_all(out) or { fail(err, 1) }
+	mut rng := vforge.new_rng(cli.seed)
+	count := if cli.count < 1 { 100 } else { cli.count }
+	rule := if cli.grammar_rule == '' { 'start' } else { cli.grammar_rule }
+	for i in 0 .. count {
+		data := g.generate(mut rng, rule, cli.max_depth, cli.max_len) or { fail(err, 2) }
+		path := os.join_path(out, 'gen-${i}.bin')
+		os.write_bytes(path, data) or { fail(err, 1) }
+	}
+	println('generated ${count} inputs in ${out}')
+}
+
 fn print_usage() {
 	println('vforge 0.1.0 - pure-V cross-platform fuzzing engine')
 	println('')
@@ -235,6 +269,7 @@ fn print_usage() {
 	println('  vforge tmin <file> --target <cmd> [-- target args...]')
 	println('  vforge cmin --corpus <dir> --target <cmd> [options]')
 	println('  vforge report [--dir <fuzz-out>] [--out <report.md>]')
+	println('  vforge gen --grammar <file> [--output <dir>] [--count <n>]')
 	println('  vforge run <config.json>')
 	println('  vforge version')
 	println('')

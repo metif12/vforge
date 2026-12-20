@@ -6,17 +6,19 @@ import time
 // Options configures one fuzzing run.
 pub struct Options {
 pub:
-	target     Target
-	seeds      string
-	output     string = './fuzz-out'
-	workers    int    = 1
-	iterations int
-	max_len    int = 4096
-	seed       u64
-	dict       [][]u8
-	map_size   int      = 65536
-	schedule   Schedule = .rare
-	coverage   bool     = true
+	target       Target
+	seeds        string
+	output       string = './fuzz-out'
+	workers      int    = 1
+	iterations   int
+	max_len      int = 4096
+	seed         u64
+	dict         [][]u8
+	map_size     int      = 65536
+	schedule     Schedule = .rare
+	coverage     bool     = true
+	grammar      ?Grammar
+	grammar_rule string = 'start'
 }
 
 // Summary is the final state of a run.
@@ -193,8 +195,10 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 		dict << d
 	}
 	mut m := Mutator{
-		max_len: opts.max_len
-		dict:    dict
+		max_len:      opts.max_len
+		dict:         dict
+		grammar:      opts.grammar
+		grammar_rule: opts.grammar_rule
 	}
 	mut cmplog := new_cmp_log()
 	mut avg_ms := 1.0

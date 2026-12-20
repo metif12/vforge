@@ -40,13 +40,26 @@ pub fn (mut r Rng) byte() u8 {
 // runtime from CmpLog feedback.
 pub struct Mutator {
 pub mut:
-	max_len int
-	dict    [][]u8
+	max_len        int
+	dict           [][]u8
+	grammar        ?Grammar
+	grammar_rule   string = 'start'
+	grammar_chance int    = 8
 }
 
 // mutate returns a mutated copy of input. splice is an optional second corpus
 // entry used for splicing.
 pub fn (m &Mutator) mutate(mut rng Rng, input []u8, splice []u8) []u8 {
+	if m.grammar_chance > 0 {
+		if g := m.grammar {
+			if rng.below(100) < m.grammar_chance {
+				generated := g.generate(mut rng, m.grammar_rule, 16, m.max_len) or { []u8{} }
+				if generated.len > 0 {
+					return generated
+				}
+			}
+		}
+	}
 	mut data := input.clone()
 	if data.len == 0 {
 		data << rng.byte()
