@@ -1,0 +1,6 @@
+vforge.exe
+vforge
+*.o
+*.obj
+*.pdb
+fuzz-out/

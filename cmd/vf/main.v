@@ -1,0 +1,162 @@
+import os
+import vforge
+
+struct Cli {
+mut:
+	target      string
+	target_args []string
+	seeds       string = './seeds'
+	output      string = './fuzz-out'
+	workers     int    = 1
+	iterations  int
+	timeout_ms  int = 1000
+	max_len     int = 4096
+	seed        u64
+	dict_path   string
+}
+
+fn main() {
+	args := os.args[1..]
+	if args.len == 0 {
+		print_usage()
+		return
+	}
+	match args[0] {
+		'version' { println('vforge 0.1.0') }
+		'help', '--help', '-h' { print_usage() }
+		'fuzz' {
+			cli := parse_fuzz(args[1..]) or {
+				eprintln('error: ${err.msg()}')
+				print_usage()
+				exit(2)
+			}
+			run_fuzz(cli)
+		}
+		else {
+			eprintln('unknown command: ${args[0]}')
+			print_usage()
+			exit(2)
+		}
+	}
+}
+
+fn parse_fuzz(args []string) !Cli {
+	mut cli := Cli{}
+	mut i := 0
+	for i < args.len {
+		a := args[i]
+		if a == '--' {
+			i++
+			for i < args.len {
+				cli.target_args << args[i]
+				i++
+			}
+			break
+		}
+		if a.starts_with('--') {
+			key := a[2..]
+			if i + 1 >= args.len {
+				return error('missing value for --${key}')
+			}
+			val := args[i + 1]
+			i += 2
+			match key {
+				'target' { cli.target = val }
+				'seeds' { cli.seeds = val }
+				'output' { cli.output = val }
+				'workers' { cli.workers = val.int() }
+				'iterations' { cli.iterations = val.int() }
+				'timeout' { cli.timeout_ms = val.int() }
+				'max-len' { cli.max_len = val.int() }
+				'seed' { cli.seed = val.u64() }
+				'dict' { cli.dict_path = val }
+				else { return error('unknown flag --${key}') }
+			}
+			continue
+		}
+		cli.target_args << a
+		i++
+	}
+	if cli.target == '' {
+		return error('--target is required')
+	}
+	if cli.workers < 1 {
+		return error('--workers must be at least 1')
+	}
+	if cli.timeout_ms < 1 {
+		return error('--timeout must be at least 1')
+	}
+	if cli.max_len < 1 {
+		return error('--max-len must be at least 1')
+	}
+	return cli
+}
+
+fn load_dict(path string) ![][]u8 {
+	mut tokens := [][]u8{}
+	if path == '' {
+		return tokens
+	}
+	lines := os.read_lines(path)!
+	for line in lines {
+		t := line.trim_space()
+		if t == '' || t.starts_with('#') {
+			continue
+		}
+		tokens << t.bytes()
+	}
+	return tokens
+}
+
+fn run_fuzz(cli Cli) {
+	dict := load_dict(cli.dict_path) or {
+		eprintln('error: ${err.msg()}')
+		exit(1)
+	}
+	println('vforge: target=${cli.target} workers=${cli.workers} seed=${cli.seed}')
+	summary := vforge.run(vforge.Options{
+		target: vforge.Target{
+			cmd: cli.target
+			args: cli.target_args
+			timeout_ms: cli.timeout_ms
+		}
+		seeds: cli.seeds
+		output: cli.output
+		workers: cli.workers
+		iterations: cli.iterations
+		max_len: cli.max_len
+		seed: cli.seed
+		dict: dict
+	}) or {
+		eprintln('error: ${err.msg()}')
+		exit(1)
+	}
+	println('execs:           ${summary.execs}')
+	println('execs/s:         ${summary.execs_per_second}')
+	println('crashes:         ${summary.crashes}')
+	println('timeouts:        ${summary.timeouts}')
+	println('exec errors:     ${summary.errors}')
+	println('unique findings: ${summary.unique}')
+	println('elapsed:         ${summary.elapsed_ms} ms')
+}
+
+fn print_usage() {
+	println('vforge 0.1.0 - pure-V cross-platform fuzzing engine')
+	println('')
+	println('Usage:')
+	println('  vforge fuzz --target <cmd> [options] [-- target args...]')
+	println('  vforge version')
+	println('')
+	println('Options:')
+	println('  --seeds <dir>       seed corpus directory (default: ./seeds)')
+	println('  --output <dir>      artifact directory (default: ./fuzz-out)')
+	println('  --workers <n>       worker threads (default: 1)')
+	println('  --iterations <n>    stop after n executions (default: unlimited)')
+	println('  --timeout <ms>      per-execution timeout (default: 1000)')
+	println('  --max-len <n>       maximum input length (default: 4096)')
+	println('  --seed <n>          RNG seed (default: 0)')
+	println('  --dict <file>       dictionary, one token per line')
+	println('')
+	println('An argument equal to @@ is replaced by the input file path.')
+	println('Without @@ the input is delivered on stdin.')
+}
