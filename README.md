@@ -88,6 +88,8 @@ vforge version
 | `--schedule` | `rare` | `fast`, `explore`, `exploit`, `rare`, `coe`, `lin`, `quad` |
 | `--map-size` | `65536` | Coverage bitmap size |
 | `--no-coverage` | off | Disable coverage feedback |
+| `--diff` | none | Reference target for differential fuzzing |
+| `--quiet` | off | Disable the live progress line |
 
 Everything after `--` is passed to the target. An argument equal to `@@` is
 replaced with the input file path; without `@@`, the input is delivered on

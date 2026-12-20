@@ -24,6 +24,8 @@ mut:
 	count        int
 	max_depth    int = 16
 	positionals  []string
+	diff_cmd     string
+	quiet        bool
 }
 
 fn main() {
@@ -112,6 +114,11 @@ fn parse_args(args []string) !Cli {
 				i++
 				continue
 			}
+			if key == 'quiet' {
+				cli.quiet = true
+				i++
+				continue
+			}
 			if i + 1 >= args.len {
 				return error('missing value for --${key}')
 			}
@@ -136,6 +143,7 @@ fn parse_args(args []string) !Cli {
 				'rule' { cli.grammar_rule = val }
 				'count' { cli.count = val.int() }
 				'max-depth' { cli.max_depth = val.int() }
+				'diff' { cli.diff_cmd = val }
 				else { return error('unknown flag --${key}') }
 			}
 			continue
@@ -183,6 +191,8 @@ fn run_fuzz(cli Cli) {
 		coverage:     cli.coverage
 		grammar:      loaded.grammar
 		grammar_rule: cli.grammar_rule
+		diff_cmd:     cli.diff_cmd
+		progress:     !cli.quiet
 	}
 	run_options(opts)
 }
@@ -199,6 +209,7 @@ fn run_options(opts vforge.Options) {
 	println('execs:           ${summary.execs}')
 	println('execs/s:         ${summary.execs_per_second}')
 	println('paths:           ${summary.paths}')
+	println('divergences:     ${summary.divergences}')
 	println('queue:           ${summary.pending}')
 	println('crashes:         ${summary.crashes}')
 	println('timeouts:        ${summary.timeouts}')
@@ -285,6 +296,8 @@ fn print_usage() {
 	println('  --schedule <name>   fast|explore|exploit|rare|coe|lin|quad (default: rare)')
 	println('  --map-size <n>      coverage bitmap size (default: 65536)')
 	println('  --no-coverage       disable coverage feedback')
+	println('  --diff <cmd>        reference target for differential fuzzing')
+	println('  --quiet            disable the live progress line')
 	println('')
 	println('An argument equal to @@ is replaced by the input file path.')
 	println('Without @@ the input is delivered on stdin.')

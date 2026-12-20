@@ -19,6 +19,8 @@ pub:
 	coverage     bool     = true
 	grammar      ?Grammar
 	grammar_rule string = 'start'
+	diff_cmd     string
+	progress     bool = true
 }
 
 // Summary is the final state of a run.
@@ -29,6 +31,7 @@ pub:
 	timeouts         u64
 	errors           u64
 	paths            u64
+	divergences      u64
 	pending          int
 	unique           int
 	execs_per_second f64
@@ -37,20 +40,23 @@ pub:
 
 struct Shared {
 mut:
-	execs    u64
-	tickets  u64
-	crashes  u64
-	timeouts u64
-	errors   u64
-	paths    u64
-	stop     bool
-	unique   map[string]bool
+	execs       u64
+	tickets     u64
+	crashes     u64
+	timeouts    u64
+	errors      u64
+	paths       u64
+	divergences u64
+	finished    int
+	stop        bool
+	unique      map[string]bool
 }
 
 // RunOutcome is the result of executing one input through the target.
 struct RunOutcome {
 	crashed    bool
 	timed_out  bool
+	code       int
 	new_edges  int
 	fp         u64
 	edges      int
@@ -95,6 +101,36 @@ pub fn run(opts Options) !Summary {
 	for id in 0 .. opts.workers {
 		threads << spawn worker(id, opts, shared q, shared sh, crash_dir, cov_dir, corpus_dir)
 	}
+	for {
+		mut finished := 0
+		lock sh {
+			finished = sh.finished
+		}
+		if finished >= opts.workers {
+			break
+		}
+		if opts.progress {
+			mut execs := u64(0)
+			mut paths := u64(0)
+			mut crashes := u64(0)
+			lock sh {
+				execs = sh.execs
+				paths = sh.paths
+				crashes = sh.crashes
+			}
+			mut pending := 0
+			lock q {
+				pending = q.len()
+			}
+			secs := int(time.since(start).milliseconds() / 1000)
+			eps := if secs > 0 { int(f64(execs) / f64(secs)) } else { 0 }
+			print('\r[${secs}s] execs=${execs} (${eps}/s) paths=${paths} queue=${pending} crashes=${crashes}   ')
+		}
+		time.sleep(1000 * time.millisecond)
+	}
+	if opts.progress {
+		println('')
+	}
 	threads.wait()
 	elapsed := time.since(start)
 	mut pending := 0
@@ -113,6 +149,7 @@ pub fn run(opts Options) !Summary {
 			timeouts:         sh.timeouts
 			errors:           sh.errors
 			paths:            sh.paths
+			divergences:      sh.divergences
 			pending:          pending
 			unique:           sh.unique.len
 			execs_per_second: eps
@@ -120,6 +157,15 @@ pub fn run(opts Options) !Summary {
 		}
 	}
 	return summary
+}
+
+// is_divergence reports whether two runs of the same input disagree: one is
+// abnormal, or both are normal with different exit codes.
+fn is_divergence(main_res ExecResult, ref_res ExecResult) bool {
+	if main_res.timed_out || ref_res.timed_out {
+		return main_res.timed_out != ref_res.timed_out
+	}
+	return main_res.code != ref_res.code
 }
 
 fn execute_input(target Target, data []u8, tmp string, map_path string, crash_dir string,
@@ -159,6 +205,7 @@ fn execute_input(target Target, data []u8, tmp string, map_path string, crash_di
 	return RunOutcome{
 		crashed:    res.code != 0
 		timed_out:  res.timed_out
+		code:       res.code
 		new_edges:  harvest.new_edges
 		fp:         harvest.fingerprint
 		edges:      harvest.edges
@@ -256,9 +303,39 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 			cmp_stage(target, pairs, mutated, tmp, map_path, cmp_path, crash_dir, corpus_dir,
 				mut cov, shared q, shared sh, entry.depth + 1, entry.id, mut budget)
 		}
+		if opts.diff_cmd != '' {
+			ref := Target{
+				cmd:        opts.diff_cmd
+				args:       opts.target.args
+				timeout_ms: opts.target.timeout_ms
+			}
+			ref_res := ref.run(mutated, tmp) or { ExecResult{} }
+			main_res := ExecResult{
+				code:      out.code
+				timed_out: out.timed_out
+			}
+			if is_divergence(main_res, ref_res) {
+				key := '${signature(main_res)}-${signature(ref_res)}'
+				mut first := false
+				lock sh {
+					sh.divergences++
+					if key !in sh.unique {
+						sh.unique[key] = true
+						first = true
+					}
+				}
+				if first {
+					div_dir := os.join_path(os.dir(crash_dir), 'divergences')
+					save_divergence(div_dir, key, mutated, main_res, ref_res) or {}
+				}
+			}
+		}
 		lock q {
 			q.bump(entry.id)
 		}
+	}
+	lock sh {
+		sh.finished++
 	}
 }
 
@@ -470,5 +547,16 @@ fn save_finding(dir string, sig string, input []u8, res ExecResult) ! {
 	os.write_bytes(base + '.bin', input)!
 	mut log := 'exit_code=${res.code}\ntimed_out=${res.timed_out}\nelapsed_ms=${res.elapsed_ms}\n'
 	log += 'stdout:\n${res.stdout}\nstderr:\n${res.stderr}\n'
+	os.write_file(base + '.log', log)!
+}
+
+fn save_divergence(dir string, key string, input []u8, main_res ExecResult, ref_res ExecResult) ! {
+	os.mkdir_all(dir)!
+	base := os.join_path(dir, key)
+	os.write_bytes(base + '.bin', input)!
+	mut log := 'main: code=${main_res.code} timed_out=${main_res.timed_out}\n'
+	log += 'main stdout:\n${main_res.stdout}\nmain stderr:\n${main_res.stderr}\n'
+	log += 'ref: code=${ref_res.code} timed_out=${ref_res.timed_out}\n'
+	log += 'ref stdout:\n${ref_res.stdout}\nref stderr:\n${ref_res.stderr}\n'
 	os.write_file(base + '.log', log)!
 }
