@@ -6,4 +6,7 @@ vforge
 *.obj
 *.pdb
 fuzz-out*/
+cmin-out/
+vforge-report.md
+*.min
 magic.exe

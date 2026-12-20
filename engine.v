@@ -74,6 +74,8 @@ pub fn run(opts Options) !Summary {
 	os.mkdir_all(crash_dir)!
 	cov_dir := os.join_path(opts.output, 'coverage')
 	os.mkdir_all(cov_dir)!
+	corpus_dir := os.join_path(opts.output, 'corpus')
+	os.mkdir_all(corpus_dir)!
 	entries := load_corpus(opts.seeds)!
 	shared q := Queue{
 		seen: map[string]bool{}
@@ -89,7 +91,7 @@ pub fn run(opts Options) !Summary {
 	start := time.now()
 	mut threads := []thread{}
 	for id in 0 .. opts.workers {
-		threads << spawn worker(id, opts, shared q, shared sh, crash_dir, cov_dir)
+		threads << spawn worker(id, opts, shared q, shared sh, crash_dir, cov_dir, corpus_dir)
 	}
 	threads.wait()
 	elapsed := time.since(start)
@@ -162,7 +164,7 @@ fn execute_input(target Target, data []u8, tmp string, map_path string, crash_di
 	}
 }
 
-fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir string, cov_dir string) {
+fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir string, cov_dir string, corpus_dir string) {
 	mut rng := new_rng(opts.seed + u64(id) * 0x9e3779b97f4a7c15)
 	tmp := os.join_path(os.temp_dir(), 'vforge-${opts.seed}-${id}.input')
 	map_path := os.join_path(cov_dir, '${opts.seed}-${id}.map')
@@ -231,6 +233,7 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 				lock sh {
 					sh.paths++
 				}
+				save_corpus(corpus_dir, mutated)
 			}
 		}
 		// Redqueen-lite: when this input is interesting, chase comparison
@@ -246,8 +249,8 @@ fn worker(id int, opts Options, shared q Queue, shared sh Shared, crash_dir stri
 			mut budget := CmpBudget{
 				left: 64
 			}
-			cmp_stage(target, pairs, mutated, tmp, map_path, cmp_path, crash_dir, mut cov,
-				shared q, shared sh, entry.depth + 1, entry.id, mut budget)
+			cmp_stage(target, pairs, mutated, tmp, map_path, cmp_path, crash_dir, corpus_dir,
+				mut cov, shared q, shared sh, entry.depth + 1, entry.id, mut budget)
 		}
 		lock q {
 			q.bump(entry.id)
@@ -293,7 +296,7 @@ struct CmpNode {
 // chain to a solved comparison wins. It runs at most budget.left target
 // executions and never holds a lock while executing.
 fn cmp_stage(target Target, pairs []CmpPair, base []u8, tmp string, map_path string,
-	cmp_path string, crash_dir string, mut cov Coverage, shared q Queue, shared sh Shared,
+	cmp_path string, crash_dir string, corpus_dir string, mut cov Coverage, shared q Queue, shared sh Shared,
 	depth u32, parent u32, mut budget CmpBudget) {
 	mut frontier := []CmpNode{}
 	frontier << CmpNode{
@@ -344,6 +347,7 @@ fn cmp_stage(target Target, pairs []CmpPair, base []u8, tmp string, map_path str
 							lock sh {
 								sh.paths++
 							}
+							save_corpus(corpus_dir, cand)
 						}
 					}
 					if !os.exists(cmp_path) {
@@ -450,6 +454,11 @@ fn fnv1a(s string) u64 {
 		h *= 0x100000001b3
 	}
 	return h
+}
+
+fn save_corpus(dir string, data []u8) {
+	name := hash_bytes(data).str() + '.bin'
+	os.write_bytes(os.join_path(dir, name), data) or {}
 }
 
 fn save_finding(dir string, sig string, input []u8, res ExecResult) ! {

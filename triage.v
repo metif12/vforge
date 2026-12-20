@@ -1,5 +1,7 @@
 module vforge
 
+import os
+
 // CorpusItem is one corpus entry with the edge indexes it covers.
 pub struct CorpusItem {
 pub:
@@ -72,4 +74,28 @@ pub fn minimize_corpus(items []CorpusItem) []int {
 		remaining.delete(best_idx)
 	}
 	return chosen
+}
+
+// crash_report renders a findings directory as Markdown.
+pub fn crash_report(crash_dir string) !string {
+	mut out := '# vforge findings\n\n'
+	if !os.exists(crash_dir) {
+		return out + 'No findings directory at `${crash_dir}`.\n'
+	}
+	mut names := os.ls(crash_dir)!
+	names.sort()
+	mut count := 0
+	for name in names {
+		if !name.ends_with('.log') {
+			continue
+		}
+		count++
+		base := name[..name.len - 4]
+		log := os.read_file(os.join_path(crash_dir, name))!
+		out += '## ${base}\n\n'
+		out += 'Input: `${base}.bin`\n\n'
+		out += '```\n' + log.trim_space() + '\n```\n\n'
+	}
+	out += 'Total findings: ${count}\n'
+	return out
 }
