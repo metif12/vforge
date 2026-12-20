@@ -6,21 +6,22 @@ import time
 // Options configures one fuzzing run.
 pub struct Options {
 pub:
-	target       Target
-	seeds        string
-	output       string = './fuzz-out'
-	workers      int    = 1
-	iterations   int
-	max_len      int = 4096
-	seed         u64
-	dict         [][]u8
-	map_size     int      = 65536
-	schedule     Schedule = .rare
-	coverage     bool     = true
-	grammar      ?Grammar
-	grammar_rule string = 'start'
-	diff_cmd     string
-	progress     bool = true
+	target          Target
+	seeds           string
+	output          string = './fuzz-out'
+	workers         int    = 1
+	iterations      int
+	max_len         int = 4096
+	seed            u64
+	dict            [][]u8
+	map_size        int      = 65536
+	schedule        Schedule = .rare
+	coverage        bool     = true
+	grammar         ?Grammar
+	grammar_rule    string = 'start'
+	diff_cmd        string
+	progress        bool = true
+	fail_on_finding bool
 }
 
 // Summary is the final state of a run.
@@ -170,11 +171,15 @@ fn is_divergence(main_res ExecResult, ref_res ExecResult) bool {
 
 fn execute_input(target Target, data []u8, tmp string, map_path string, crash_dir string,
 	mut cov Coverage, shared sh Shared) RunOutcome {
-	res := target.run(data, tmp) or {
+	mut res := target.run(data, tmp) or {
 		lock sh {
 			sh.errors++
 		}
 		return RunOutcome{}
+	}
+	if res.timed_out {
+		// A single slow spawn is not a hang: confirm before recording it.
+		res = target.run(data, tmp) or { res }
 	}
 	mut harvest := Harvest{}
 	if os.exists(map_path) {

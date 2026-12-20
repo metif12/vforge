@@ -90,6 +90,7 @@ vforge version
 | `--no-coverage` | off | Disable coverage feedback |
 | `--diff` | none | Reference target for differential fuzzing |
 | `--quiet` | off | Disable the live progress line |
+| `--fail-on-finding` | off | Exit 1 when crashes, hangs or divergences were found |
 
 Everything after `--` is passed to the target. An argument equal to `@@` is
 replaced with the input file path; without `@@`, the input is delivered on

@@ -3,29 +3,30 @@ import vforge
 
 struct Cli {
 mut:
-	target       string
-	target_args  []string
-	seeds        string = './seeds'
-	output       string
-	workers      int = 1
-	iterations   int
-	timeout_ms   int = 1000
-	max_len      int = 4096
-	seed         u64
-	dict_path    string
-	schedule     string = 'rare'
-	map_size     int    = 65536
-	coverage     bool   = true
-	corpus       string
-	report_dir   string
-	report_out   string
-	grammar      string
-	grammar_rule string = 'start'
-	count        int
-	max_depth    int = 16
-	positionals  []string
-	diff_cmd     string
-	quiet        bool
+	target          string
+	target_args     []string
+	seeds           string = './seeds'
+	output          string
+	workers         int = 1
+	iterations      int
+	timeout_ms      int = 1000
+	max_len         int = 4096
+	seed            u64
+	dict_path       string
+	schedule        string = 'rare'
+	map_size        int    = 65536
+	coverage        bool   = true
+	corpus          string
+	report_dir      string
+	report_out      string
+	grammar         string
+	grammar_rule    string = 'start'
+	count           int
+	max_depth       int = 16
+	positionals     []string
+	diff_cmd        string
+	quiet           bool
+	fail_on_finding bool
 }
 
 fn main() {
@@ -119,6 +120,11 @@ fn parse_args(args []string) !Cli {
 				i++
 				continue
 			}
+			if key == 'fail-on-finding' {
+				cli.fail_on_finding = true
+				i++
+				continue
+			}
 			if i + 1 >= args.len {
 				return error('missing value for --${key}')
 			}
@@ -174,25 +180,26 @@ fn run_fuzz(cli Cli) {
 	out := if cli.output == '' { './fuzz-out' } else { cli.output }
 	loaded := vforge.grammar_from_file(cli.grammar) or { fail(err, 1) }
 	opts := vforge.Options{
-		target:       vforge.Target{
+		target:          vforge.Target{
 			cmd:        cli.target
 			args:       cli.target_args
 			timeout_ms: cli.timeout_ms
 		}
-		seeds:        cli.seeds
-		output:       out
-		workers:      cli.workers
-		iterations:   cli.iterations
-		max_len:      cli.max_len
-		seed:         cli.seed
-		dict:         dict
-		schedule:     sch
-		map_size:     cli.map_size
-		coverage:     cli.coverage
-		grammar:      loaded.grammar
-		grammar_rule: cli.grammar_rule
-		diff_cmd:     cli.diff_cmd
-		progress:     !cli.quiet
+		seeds:           cli.seeds
+		output:          out
+		workers:         cli.workers
+		iterations:      cli.iterations
+		max_len:         cli.max_len
+		seed:            cli.seed
+		dict:            dict
+		schedule:        sch
+		map_size:        cli.map_size
+		coverage:        cli.coverage
+		grammar:         loaded.grammar
+		grammar_rule:    cli.grammar_rule
+		diff_cmd:        cli.diff_cmd
+		progress:        !cli.quiet
+		fail_on_finding: cli.fail_on_finding
 	}
 	run_options(opts)
 }
@@ -216,6 +223,9 @@ fn run_options(opts vforge.Options) {
 	println('exec errors:     ${summary.errors}')
 	println('unique findings: ${summary.unique}')
 	println('elapsed:         ${summary.elapsed_ms} ms')
+	if opts.fail_on_finding && (summary.crashes > 0 || summary.divergences > 0 || summary.timeouts > 0) {
+		exit(1)
+	}
 }
 
 fn run_tmin(cli Cli) {
@@ -298,6 +308,7 @@ fn print_usage() {
 	println('  --no-coverage       disable coverage feedback')
 	println('  --diff <cmd>        reference target for differential fuzzing')
 	println('  --quiet            disable the live progress line')
+	println('  --fail-on-finding  exit 1 when crashes, hangs or divergences were found')
 	println('')
 	println('An argument equal to @@ is replaced by the input file path.')
 	println('Without @@ the input is delivered on stdin.')
